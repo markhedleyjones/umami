@@ -4,6 +4,7 @@
 
 [build.environment]
   NODE_VERSION = "22"
+  SKIP_DB_MIGRATION = "1"
 
 [functions]
 included_files = ["node_modules/.geo/**"]
