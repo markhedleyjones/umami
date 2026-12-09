@@ -1,3 +1,5 @@
+import { runtimeDecision } from '../lib/runtime-policy.mjs';
+
 const pausedWebsite = '2f10d8d3-678c-4708-bc67-b9a951a519cc';
 const pausedOrigins = new Set(['https://akiyahopper.com', 'https://www.akiyahopper.com']);
 const maxPayloadBytes = 64 * 1024;
@@ -15,7 +17,7 @@ export const config = {
 };
 
 // Inspect a bounded copy so Umami receives the original body for other sites.
-async function isPausedWebsite(request) {
+async function scopedEnvelope(request) {
   if (!request.body || Number(request.headers.get('content-length')) > maxPayloadBytes) {
     return false;
   }
@@ -36,44 +38,66 @@ async function isPausedWebsite(request) {
       }
       body += decoder.decode(value, { stream: true });
     }
-    const { payload } = JSON.parse(body + decoder.decode()) ?? {};
-    return (
-      typeof payload?.website === 'string' &&
+    const envelope = JSON.parse(body + decoder.decode());
+    const payload = envelope?.payload;
+    return typeof payload?.website === 'string' &&
       payload.website.toLowerCase() === pausedWebsite &&
       !payload.link &&
       !payload.pixel
-    );
+      ? envelope
+      : null;
   } catch {
     return false;
   }
 }
 
-export default async function quietCollectionPause(request) {
-  const { pathname } = new URL(request.url);
-  if (pathname !== '/api/send' && pathname !== '/api/send/') return;
+export function collectionGate(decide) {
+  return async function collect(request, context) {
+    const { pathname } = new URL(request.url);
+    if (pathname !== '/api/send' && pathname !== '/api/send/') return;
 
-  if (request.method === 'OPTIONS') {
-    // Preflight does not carry a website ID. Leave other origins to Umami.
-    if (
-      !pausedOrigins.has(request.headers.get('origin')) ||
-      request.headers.get('access-control-request-method') !== 'POST'
-    ) {
-      return;
+    if (request.method === 'OPTIONS') {
+      // Preflight does not carry a website ID. Leave other origins to Umami.
+      if (
+        !pausedOrigins.has(request.headers.get('origin')) ||
+        request.headers.get('access-control-request-method') !== 'POST'
+      ) {
+        return;
+      }
+      return new Response(null, {
+        status: 204,
+        headers: {
+          ...headers,
+          'Access-Control-Allow-Methods': 'POST',
+          'Access-Control-Allow-Headers':
+            'content-type, x-umami-cache, x-umami-hostname, x-umami-website-id',
+          'Access-Control-Max-Age': '600',
+        },
+      });
     }
-    return new Response(null, {
-      status: 204,
-      headers: {
-        ...headers,
-        'Access-Control-Allow-Methods': 'POST',
-        'Access-Control-Allow-Headers':
-          'content-type, x-umami-cache, x-umami-hostname, x-umami-website-id',
-        'Access-Control-Max-Age': '600',
-      },
-    });
-  }
 
-  if (request.method === 'POST' && (await isPausedWebsite(request))) {
-    // Do not disable the tracker until reload; rollbacks must work in open tabs.
-    return Response.json({}, { headers });
-  }
+    if (request.method === 'POST') {
+      const envelope = await scopedEnvelope(request);
+      if (!envelope) return;
+      try {
+        if (decide && (await decide(envelope, request, context))) return;
+      } catch {
+        /* The scoped collector stays quiet when its admission service is unavailable. */
+      }
+      return Response.json({}, { headers });
+    }
+  };
 }
+
+// A candidate policy must be enabled explicitly after its budget and telemetry
+// have been verified. A new checkout or deployment cannot resume collection.
+export default collectionGate(
+  runtimeDecision(
+    key => globalThis.Netlify?.env?.get(key),
+    async options => {
+      const { AwsClient } = await import('https://esm.sh/aws4fetch@1.0.20');
+      const signer = new AwsClient(options);
+      return signer.sign.bind(signer);
+    },
+  ),
+);

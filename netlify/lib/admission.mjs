@@ -1,0 +1,114 @@
+// One pre-provisioned ledger per priority, shared by all regions, deploys and
+// collector hostnames. A lost lease reduces coverage; it cannot mint new calls.
+export function createAdmission({ store, limits, block = 8, now = Date.now }) {
+  const lanes = new Map();
+  const hour = () => Math.floor(now() / 3_600_000);
+  return async function admit(lane) {
+    const limit = limits[lane];
+    if (!Number.isSafeInteger(limit) || limit <= 0 || !Number.isSafeInteger(block) || block <= 0)
+      return false;
+    const epoch = hour();
+    let state = lanes.get(lane);
+    if (!state || state.epoch !== epoch) {
+      state = { epoch, left: 0, retryAt: 0, pending: null };
+      lanes.set(lane, state);
+    }
+    if (state.left > 0) {
+      state.left--;
+      return true;
+    }
+    if (now() < state.retryAt) return false;
+    if (!state.pending) {
+      state.pending = (async () => {
+        try {
+          const row = await store.read(lane);
+          if (
+            !row?.etag ||
+            row.data.limit !== limit ||
+            !Number.isSafeInteger(row.data.hour) ||
+            row.data.hour > epoch ||
+            !Number.isSafeInteger(row.data.spent) ||
+            row.data.spent < 0 ||
+            row.data.spent > limit
+          )
+            throw Error('invalid ledger');
+          const spent = row.data.hour === epoch ? row.data.spent : 0;
+          const n = Math.min(block, limit - spent);
+          if (!n) {
+            state.retryAt = (epoch + 1) * 3_600_000;
+            return;
+          }
+          if (await store.replace(lane, row.etag, { hour: epoch, limit, spent: spent + n }))
+            state.left = n;
+          else state.retryAt = now() + 1000;
+        } catch {
+          state.retryAt = now() + 15_000;
+        }
+      })();
+    }
+    const pending = state.pending;
+    await pending;
+    if (pending === state.pending) state.pending = null;
+    if (hour() !== epoch || state.left <= 0) return false;
+    state.left--;
+    return true;
+  };
+}
+
+const actions = new Set([
+  'clicked source listing',
+  'clicked purchase support link',
+  'opened gallery',
+  'added bookmark',
+  'removed bookmark',
+  'shared listing',
+  'commute search',
+  'expanded cost estimate',
+  'applied filter',
+  'changed currency',
+  'changed theme',
+  'changed language',
+  'changed purchase option',
+  'used discovery chip',
+  'navigated with searchbar',
+  'opened fullscreen map',
+]);
+
+export function priority({ type, payload }) {
+  return type === 'event' && actions.has(payload.name)
+    ? 'actions'
+    : type === 'identify' || (type === 'event' && !payload.name)
+      ? 'views'
+      : 'other';
+}
+
+// Behavioural signal, not a human identity. The key is ephemeral, local to
+// this worker and never emitted. A shared network alone is not a sweep.
+export function createSweepDetector({ now = Date.now, maxClients = 2048 } = {}) {
+  const clients = new Map();
+  return function classify(envelope, client, agent = '') {
+    if (/\b(?:googlebot|bingbot|yandexbot|baiduspider|bytespider|petalbot)\b/i.test(agent))
+      return 'declared-crawler';
+    const path = envelope.payload?.url;
+    const listing =
+      typeof path === 'string' &&
+      /^\/(?:ja\/)?listing\/([a-z0-9]+)\/?(?:[?#].*)?$/i.exec(path)?.[1];
+    if (!client) return 'unclassified';
+    const stamp = now();
+    let state = clients.get(client);
+    if (state && stamp - state.start >= 60_000) {
+      clients.delete(client);
+      state = null;
+    }
+    if (state?.sweep) return 'probable-sweep';
+    if (envelope.type !== 'event' || envelope.payload.name || !listing) return 'unclassified';
+    if (!state) {
+      if (clients.size >= maxClients) clients.delete(clients.keys().next().value);
+      state = { start: stamp, listings: new Set(), sweep: false };
+      clients.set(client, state);
+    }
+    state.listings.add(listing);
+    state.sweep = state.listings.size >= 25;
+    return state.sweep ? 'probable-sweep' : 'unclassified';
+  };
+}
