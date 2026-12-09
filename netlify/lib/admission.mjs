@@ -13,45 +13,56 @@ export function createAdmission({ store, limits, block = 8, now = Date.now }) {
       state = { epoch, left: 0, retryAt: 0, pending: null };
       lanes.set(lane, state);
     }
-    if (state.left > 0) {
-      state.left--;
-      return true;
-    }
-    if (now() < state.retryAt) return false;
-    if (!state.pending) {
-      state.pending = (async () => {
-        try {
-          const row = await store.read(lane);
-          if (
-            !row?.etag ||
-            row.data.limit !== limit ||
-            !Number.isSafeInteger(row.data.hour) ||
-            row.data.hour > epoch ||
-            !Number.isSafeInteger(row.data.spent) ||
-            row.data.spent < 0 ||
-            row.data.spent > limit
-          )
-            throw Error('invalid ledger');
-          const spent = row.data.hour === epoch ? row.data.spent : 0;
-          const n = Math.min(block, limit - spent);
-          if (!n) {
-            state.retryAt = (epoch + 1) * 3_600_000;
-            return;
+    // A landing view and its settings can arrive concurrently. Let the second
+    // caller claim a fresh lease if the first caller consumed the last permit.
+    for (let round = 0; round < 2; round++) {
+      if (hour() !== epoch) return false;
+      if (state.left > 0) {
+        state.left--;
+        return true;
+      }
+      if (now() < state.retryAt) return false;
+      if (!state.pending) {
+        state.pending = (async () => {
+          try {
+            for (let attempt = 0; attempt < 3; attempt++) {
+              const row = await store.read(lane);
+              if (
+                !row?.etag ||
+                row.data.limit !== limit ||
+                !Number.isSafeInteger(row.data.hour) ||
+                row.data.hour > epoch ||
+                !Number.isSafeInteger(row.data.spent) ||
+                row.data.spent < 0 ||
+                row.data.spent > limit
+              )
+                throw Error('invalid ledger');
+              const spent = row.data.hour === epoch ? row.data.spent : 0;
+              const n = Math.min(block, limit - spent);
+              if (!n) {
+                state.retryAt = (epoch + 1) * 3_600_000;
+                return;
+              }
+              if (await store.replace(lane, row.etag, { hour: epoch, limit, spent: spent + n })) {
+                state.left = n;
+                return;
+              }
+            }
+            state.retryAt = now() + 1000;
+          } catch {
+            state.retryAt = now() + 15_000;
           }
-          if (await store.replace(lane, row.etag, { hour: epoch, limit, spent: spent + n }))
-            state.left = n;
-          else state.retryAt = now() + 1000;
-        } catch {
-          state.retryAt = now() + 15_000;
-        }
-      })();
+        })();
+      }
+      const pending = state.pending;
+      await pending;
+      if (pending === state.pending) state.pending = null;
+      if (hour() === epoch && state.left > 0) {
+        state.left--;
+        return true;
+      }
     }
-    const pending = state.pending;
-    await pending;
-    if (pending === state.pending) state.pending = null;
-    if (hour() !== epoch || state.left <= 0) return false;
-    state.left--;
-    return true;
+    return false;
   };
 }
 
