@@ -26,11 +26,11 @@ begin
   if n < coalesce((select received from aki_reporting.day where day=d),0) then
     raise exception 'Source count fell; previous reports retained';
   end if;
-  insert into aki_reporting.day(day,coverage,received,views,custom_events,browsers_with_view,visits_with_view)
-  select d,'unknown',count(*),count(*) filter(where event_type=1),count(*) filter(where event_type=2),
+  insert into aki_reporting.day(day,received,views,custom_events,browsers_with_view,visits_with_view)
+  select d,count(*),count(*) filter(where event_type=1),count(*) filter(where event_type=2),
     count(distinct session_id) filter(where event_type=1),count(distinct visit_id) filter(where event_type=1) from snapshot
-  on conflict(day) do update set (coverage,received,views,custom_events,browsers_with_view,visits_with_view,updated_at)=
-    (excluded.coverage,excluded.received,excluded.views,excluded.custom_events,excluded.browsers_with_view,excluded.visits_with_view,now());
+  on conflict(day) do update set (received,views,custom_events,browsers_with_view,visits_with_view,updated_at)=
+    (excluded.received,excluded.views,excluded.custom_events,excluded.browsers_with_view,excluded.visits_with_view,now());
   delete from aki_reporting.feature where day=d;
   insert into aki_reporting.feature select d,coalesce(event_name,'(unnamed)'),count(*),count(distinct session_id),count(distinct visit_id)
   from snapshot where event_type=2 group by event_name;
@@ -70,19 +70,6 @@ begin
   delete from aki_reporting.listing where day=d;
   insert into aki_reporting.listing select d,listing_id,count(*),count(distinct visit_id),count(distinct visit_id) filter(where not probable_sweep)
   from snapshot join quality using(session_id) where event_type=1 and listing_id is not null group by listing_id;
-  if d >= (now() at time zone 'Asia/Tokyo')::date - 30 then
-    execute format('create table if not exists aki_reporting.%I partition of aki_reporting.step for values from (%L) to (%L)',
-      'step_'||to_char(d,'YYYYMMDD'), d, d+1);
-    delete from aki_reporting.step where day=d;
-    with first_views as (select distinct on(visit_id,listing_id) * from snapshot where event_type=1 and listing_id is not null order by visit_id,listing_id,created_at,event_id),
-    steps as (select * from first_views union all select * from snapshot where event_type=2 and coalesce(event_name,'') not in
-      ('travel results','cost estimate seen','near teaser shown','map: free view'))
-    insert into aki_reporting.step select d,s.created_at,s.event_id,s.session_id,s.visit_id,
-      case when s.event_type=1 then 'first listing view' else coalesce(s.event_name,'(unnamed)') end,s.listing_id,detail.props,q.probable_sweep
-    from steps s join quality q using(session_id) left join lateral (select jsonb_object_agg(dd.data_key,coalesce(to_jsonb(dd.string_value),to_jsonb(dd.number_value))) props
-      from public.event_data dd where dd.website_id=site and dd.website_event_id=s.event_id
-        and dd.data_key in ('listing_id','destination_domain','provider_id','language','currency','option','situation','source','to','from','premium')) detail on true;
-  end if;
   if (select coalesce(sum(events),0) from aki_reporting.feature where day=d)<>(select custom_events from aki_reporting.day where day=d)
   then raise exception 'Feature reconciliation failed'; end if;
   if (select coalesce(sum(views),0) from aki_reporting.listing where day=d)<>(select count(*) from snapshot where event_type=1 and listing_id is not null)
@@ -174,13 +161,7 @@ begin
   select count(*) into n from ss;
   log := log || jsonb_build_object('sessions_deleted',n);
   commit;
-  -- 4. Detail partitions older than 30 days, then daily rows older than 13 months into months.
-  for d in select to_date(right(c.relname,8),'YYYYMMDD') from pg_inherits i join pg_class c on c.oid=i.inhrelid
-      where i.inhparent='aki_reporting.step'::regclass and c.relname ~ '^step_[0-9]{8}$' loop
-    if d < today - 30 and exists(select from aki_reporting.day where day=d) then
-      execute format('drop table aki_reporting.%I','step_'||to_char(d,'YYYYMMDD'));
-    end if;
-  end loop;
+  -- 4. Daily listing and traffic rows older than 13 months are merged into months.
   with moved as (delete from aki_reporting.listing where day < (date_trunc('month',today) - interval '13 months')::date returning *)
   insert into aki_reporting.listing_month select date_trunc('month',day)::date,listing_id,sum(views),sum(visits),sum(non_sweep_visits)
   from moved group by 1,2
