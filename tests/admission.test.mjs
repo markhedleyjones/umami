@@ -128,3 +128,24 @@ test('a failing ledger is retried with bounded backoff that outlasts the hour', 
   for (let s = 0; s < 7; s++, time += 1000) assert.equal(await admit('views'), true);
   assert.equal(reads, before, 'a fresh lease serves the following requests');
 });
+
+test('known automated fleets are screened without using admission', async () => {
+  const { collectionPolicy } = await import('../netlify/lib/collection-policy.mjs');
+  let reads = 0;
+  const book = ledger({ views: 100, actions: 100, other: 100 });
+  const store = { read: async k => (reads++, book.read(k)), replace: book.replace };
+  const policy = collectionPolicy({ store, limits: { views: 100, actions: 100, other: 100 } });
+  const request = { headers: new Headers({ 'user-agent': 'Mozilla/5.0 Chrome/120' }) };
+  const view = (screen, language) => ({
+    type: 'event',
+    payload: { website: 'x', url: '/listing/abc', screen, language },
+  });
+  const cn = { ip: '1.2.3.4', geo: { country: { code: 'CN' } } };
+  const jp = { ip: '5.6.7.8', geo: { country: { code: 'JP' } } };
+  assert.equal(await policy.decide(view('1600x1600', 'en'), request, cn), false);
+  assert.equal(await policy.decide(view('1600x1600', 'en'), request, jp), false);
+  assert.equal(await policy.decide(view('1280x1200', 'en-US'), request, cn), false);
+  assert.equal(reads, 0, 'screened fleets never reach the ledger');
+  assert.equal(await policy.decide(view('1280x1200', 'en-US'), request, jp), true);
+  assert.equal(await policy.decide(view('1920x1080', 'en'), request, cn), true);
+});

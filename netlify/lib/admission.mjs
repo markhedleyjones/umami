@@ -104,6 +104,18 @@ export function priority({ type, payload }) {
 
 // Behavioural signal, not a human identity. The key is ephemeral, local to
 // this worker and never emitted. A shared network alone is not a sweep.
+// Automated fleets identified in stored traffic (2026-11/12). Both run headless
+// Chrome with a fixed window size; real visitors with these sizes are rare.
+// The 1600x1600 fleet browses slowly and steadily for days, one page every few
+// minutes, so rate-based detection does not see it.
+export function knownFleet(envelope, country) {
+  const { screen, language } = envelope.payload ?? {};
+  return (
+    (screen === '1600x1600' && language === 'en') ||
+    (screen === '1280x1200' && language === 'en-US' && country === 'CN')
+  );
+}
+
 export function createSweepDetector({ now = Date.now, maxClients = 2048 } = {}) {
   const clients = new Map();
   return function classify(envelope, client, agent = '') {
