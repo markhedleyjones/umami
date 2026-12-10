@@ -33,7 +33,8 @@ export function runtimeDecision(getEnv, loadSigner) {
           endpoint: `https://s3.ap-northeast-1.amazonaws.com/${bucket}/private/umami-admission/v1`,
           sign,
         });
-        return collectionPolicy({ limits, store });
+        // Leases of 16 keep the ledger requests to about one per 16 events, under USD 1 a month.
+        return collectionPolicy({ limits, store, block: 16 });
       };
       policy = init();
     }

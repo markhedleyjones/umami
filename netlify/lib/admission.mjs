@@ -1,7 +1,11 @@
 // One pre-provisioned ledger per priority, shared by all regions, deploys and
 // collector hostnames. A lost lease reduces coverage; it cannot mint new calls.
+// A failing ledger is retried with exponential backoff per isolate and lane,
+// kept across hours, so a fault cannot become a metered request storm.
+const FAULT_BACKOFF_MS = [15_000, 30_000, 60_000, 120_000, 300_000, 600_000];
 export function createAdmission({ store, limits, block = 8, now = Date.now }) {
   const lanes = new Map();
+  const faults = new Map();
   const hour = () => Math.floor(now() / 3_600_000);
   return async function admit(lane) {
     const limit = limits[lane];
@@ -10,7 +14,8 @@ export function createAdmission({ store, limits, block = 8, now = Date.now }) {
     const epoch = hour();
     let state = lanes.get(lane);
     if (!state || state.epoch !== epoch) {
-      state = { epoch, left: 0, retryAt: 0, pending: null };
+      // A backoff from a ledger fault outlasts the hour; an exhausted lane does not.
+      state = { epoch, left: 0, retryAt: faults.get(lane)?.retryAt ?? 0, pending: null };
       lanes.set(lane, state);
     }
     // A landing view and its settings can arrive concurrently. Let the second
@@ -44,13 +49,17 @@ export function createAdmission({ store, limits, block = 8, now = Date.now }) {
                 return;
               }
               if (await store.replace(lane, row.etag, { hour: epoch, limit, spent: spent + n })) {
+                faults.delete(lane);
                 state.left = n;
                 return;
               }
             }
             state.retryAt = now() + 1000;
           } catch {
-            state.retryAt = now() + 15_000;
+            const failures = (faults.get(lane)?.failures ?? 0) + 1;
+            const wait = FAULT_BACKOFF_MS[Math.min(failures, FAULT_BACKOFF_MS.length) - 1];
+            state.retryAt = now() + wait;
+            faults.set(lane, { failures, retryAt: state.retryAt });
           }
         })();
       }

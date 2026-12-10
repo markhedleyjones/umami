@@ -100,3 +100,31 @@ test('both hosts share the allowance, actions have reserved space, six controls 
     200,
   );
 });
+
+test('a failing ledger is retried with bounded backoff that outlasts the hour', async () => {
+  let time = 3_600_000 * 10;
+  let reads = 0;
+  let broken = true;
+  const book = ledger({ views: 8 });
+  const store = {
+    read: async k => {
+      reads++;
+      if (broken) throw Error('ledger unavailable');
+      return book.read(k);
+    },
+    replace: book.replace,
+  };
+  const admit = createAdmission({ store, limits: { views: 8 }, now: () => time });
+  // One isolate under steady traffic for three hours, one request a second.
+  for (let s = 0; s < 3 * 3600; s++, time += 1000) await admit('views');
+  // 15 s, 30 s, 1 min, 2 min, 5 min, then every 10 min: 23 reads, not 720.
+  assert.ok(reads <= 24, `reads: ${reads}`);
+  broken = false;
+  time += 600_000;
+  assert.equal(await admit('views'), true, 'recovers once the ledger works');
+  broken = true;
+  const before = reads;
+  // The lease holds eight permits: the next seven requests need no ledger read.
+  for (let s = 0; s < 7; s++, time += 1000) assert.equal(await admit('views'), true);
+  assert.equal(reads, before, 'a fresh lease serves the following requests');
+});
