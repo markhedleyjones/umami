@@ -3,6 +3,7 @@ import { EVENT_COLUMNS, EVENT_TYPE } from '@/lib/constants';
 import { CLICKHOUSE, PRISMA, runQuery } from '@/lib/db';
 import prisma from '@/lib/prisma';
 import type { QueryFilters } from '@/lib/types';
+import { addHistoryStats, loadHistory, usesHistory } from './akiHistory';
 
 const FUNCTION_NAME = 'getWebsiteStats';
 
@@ -18,9 +19,19 @@ export async function getWebsiteStats(
   ...args: [websiteId: string, filters: QueryFilters]
 ): Promise<WebsiteStatsData[]> {
   return runQuery({
-    [PRISMA]: () => relationalQuery(...args),
+    [PRISMA]: () => relationalQueryWithHistory(...args),
     [CLICKHOUSE]: () => clickhouseQuery(...args),
   });
+}
+
+async function relationalQueryWithHistory(websiteId: string, filters: QueryFilters) {
+  const stats = await relationalQuery(websiteId, filters);
+
+  if (!usesHistory(websiteId, filters)) return stats;
+
+  const { days, months } = await loadHistory(filters);
+
+  return addHistoryStats(stats as any, days, months) as any;
 }
 
 async function relationalQuery(
@@ -84,9 +95,7 @@ async function clickhouseQuery(
   const hasEventFilters =
     EVENT_COLUMNS.some(item => Object.keys(filters).includes(item)) ||
     !!filters.eventPropertyFilters?.length;
-  const bounceQuery = excludeBounce
-    ? '0'
-    : 'sumIf(1, t.c = 1 and t.has_custom_event = 0)';
+  const bounceQuery = excludeBounce ? '0' : 'sumIf(1, t.c = 1 and t.has_custom_event = 0)';
 
   if (hasEventFilters) {
     sql = `

@@ -3,6 +3,7 @@ import { EVENT_COLUMNS } from '@/lib/constants';
 import { CLICKHOUSE, PRISMA, runQuery } from '@/lib/db';
 import prisma from '@/lib/prisma';
 import type { QueryFilters } from '@/lib/types';
+import { addHistoryViews, loadHistory, usesHistory } from '../akiHistory';
 
 const FUNCTION_NAME = 'getPageviewStats';
 
@@ -22,7 +23,7 @@ async function relationalQuery(websiteId: string, filters: QueryFilters) {
       websiteId,
     });
 
-  return rawQuery(
+  const series = await rawQuery(
     `
     select
       ${getDateSQL('website_event.created_at', unit, timezone)} x,
@@ -41,6 +42,10 @@ async function relationalQuery(websiteId: string, filters: QueryFilters) {
     queryParams,
     FUNCTION_NAME,
   );
+
+  if (!usesHistory(websiteId, filters)) return series;
+
+  return addHistoryViews(series, (await loadHistory(filters)).days, unit);
 }
 
 async function clickhouseQuery(

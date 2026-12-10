@@ -3,6 +3,7 @@ import { DEFAULT_RESET_DATE } from '@/lib/constants';
 import { CLICKHOUSE, PRISMA, runQuery } from '@/lib/db';
 import prisma from '@/lib/prisma';
 import type { WebsiteDateRange } from '@/lib/types';
+import { getHistoryStartDate, HISTORY_WEBSITE_ID } from './akiHistory';
 
 export async function getWebsiteDateRange(
   ...args: [websiteId: string]
@@ -32,7 +33,19 @@ async function relationalQuery(websiteId: string) {
     queryParams,
   );
 
-  return result[0] ?? null;
+  const range = result[0] ?? null;
+
+  if (websiteId !== HISTORY_WEBSITE_ID) return range;
+
+  const historyStart = await getHistoryStartDate();
+
+  if (!historyStart) return range;
+
+  return {
+    ...range,
+    startDate: range?.startDate && range.startDate < historyStart ? range.startDate : historyStart,
+    endDate: range?.endDate ?? historyStart,
+  };
 }
 
 async function clickhouseQuery(websiteId: string) {
