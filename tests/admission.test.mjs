@@ -146,8 +146,10 @@ test('known automated fleets are screened without using admission', async () => 
   assert.equal(await policy.decide(view('1600x1600', 'en'), request, jp), false);
   assert.equal(await policy.decide(view('1600x1600', 'zh-CN'), request, cn), false);
   assert.equal(await policy.decide(view('1280x1200', 'en-US'), request, cn), false);
+  assert.equal(await policy.decide(view('1800x1125', 'en-US'), request, cn), false);
   assert.equal(reads, 0, 'screened fleets never reach the ledger');
   assert.equal(await policy.decide(view('1280x1200', 'en-US'), request, jp), true);
+  assert.equal(await policy.decide(view('1800x1125', 'en-US'), request, jp), true);
   assert.equal(await policy.decide(view('1920x1080', 'en'), request, cn), true);
 });
 
@@ -195,6 +197,9 @@ test('direct area-page sweeps are screened; navigation, actions and other profil
     false,
   );
   assert.equal(knownFleet(view('/listing/abc123'), 'US', win), false);
+  assert.equal(knownFleet(view('/japan'), 'BR', win), true);
+  assert.equal(knownFleet(view('/ja/japan/'), 'VN', win), true);
+  assert.equal(knownFleet(view('/japanese-guide'), 'US', win), false);
   assert.equal(knownFleet(view('/japan/tohoku/miyagi', { screen: '1536x864' }), 'US', win), false);
   assert.equal(
     knownFleet(

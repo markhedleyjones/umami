@@ -104,11 +104,11 @@ export function priority({ type, payload }) {
 
 // Behavioural signal, not a human identity. The key is ephemeral, local to
 // this worker and never emitted. A shared network alone is not a sweep.
-// Automated fleets identified in stored traffic (2026-11/12). Both run headless
-// Chrome with a fixed window size; real visitors with these sizes are rare.
+// Automated fleets identified in stored traffic (2026-11/12). They run headless
+// Chrome with a fixed window size, the same on every operating system they claim; real visitors with these sizes are rare.
 // The 1600x1600 fleet browses slowly and steadily for days, one page every few
 // minutes, so rate-based detection does not see it.
-// Area pages swept by direct, referrer-less single views. Visitors moving between
+// The area index and area pages swept by direct, referrer-less single views. Visitors moving between
 // pages always send the previous page as referrer, so only direct landings match.
 // Two desktop Chrome profiles do this: Windows at 1920x1080 with en-US (residential
 // networks in many countries, from 2026-12-01), and zh-CN with a randomised,
@@ -132,7 +132,7 @@ function areaSweep(envelope, agent) {
   } catch {
     return false;
   }
-  return /^\/(?:ja\/)?japan\//.test(path);
+  return /^\/(?:ja\/)?japan(?:\/|$)/.test(path);
 }
 
 export function knownFleet(envelope, country, agent = '') {
@@ -140,6 +140,7 @@ export function knownFleet(envelope, country, agent = '') {
   return (
     (screen === '1600x1600' && (language === 'en' || language === 'zh-CN')) ||
     (screen === '1280x1200' && language === 'en-US' && country === 'CN') ||
+    (screen === '1800x1125' && language === 'en-US' && country === 'CN') ||
     areaSweep(envelope, agent)
   );
 }
