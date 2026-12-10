@@ -106,7 +106,8 @@ export function priority({ type, payload }) {
 // this worker and never emitted. A shared network alone is not a sweep.
 // Automated fleets identified in stored traffic (2026-11/12). They run headless
 // Chrome with a fixed window size, the same on every operating system they claim;
-// real visitors with these sizes are rare. 800x600 is the headless default.
+// real visitors with these sizes are rare. 800x600 is the headless default, and
+// no real display is square (1366x1366 and 1600x1600 fleets).
 // The 1600x1600 fleet browses slowly and steadily for days, one page every few
 // minutes, so rate-based detection does not see it.
 // The area index and area pages are swept by direct, referrer-less single views.
@@ -115,6 +116,11 @@ export function priority({ type, payload }) {
 // 1920x1080 with en-US or zh-CN (residential networks in many countries), 1800x1125
 // with en-US, and zh-CN with a randomised, nearly square screen that no real
 // display has (CN, HK and SG).
+function square(screen) {
+  const [w, h] = String(screen).split('x').map(Number);
+  return w >= 1000 && w === h;
+}
+
 function squarish(screen) {
   const [w, h] = String(screen).split('x').map(Number);
   return w >= 1200 && w <= 1420 && h >= 1050 && h <= 1320;
@@ -143,7 +149,7 @@ function areaSweep(envelope, agent) {
 export function knownFleet(envelope, country, agent = '') {
   const { screen, language } = envelope.payload ?? {};
   return (
-    (screen === '1600x1600' && (language === 'en' || language === 'zh-CN')) ||
+    square(screen) ||
     (screen === '1280x1200' && language === 'en-US' && country === 'CN') ||
     (screen === '1800x1125' && language === 'en-US' && country === 'CN') ||
     screen === '800x600' ||

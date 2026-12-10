@@ -201,6 +201,12 @@ test('direct area-page sweeps are screened; navigation, actions and other profil
   assert.equal(knownFleet(view('/japan/kansai', { language: 'zh-CN' }), 'CN', win), true);
   assert.equal(knownFleet(view('/japan/kansai', { screen: '1800x1125' }), 'US', win), true);
   assert.equal(knownFleet(view('/listing/abc', { screen: '800x600' }), 'US', win), true);
+  assert.equal(knownFleet(view('/listing/abc', { screen: '1366x1366' }), 'SG', win), true);
+  assert.equal(
+    knownFleet(view('/listing/abc', { screen: '1600x1600', language: 'de' }), 'DE', win),
+    true,
+  );
+  assert.equal(knownFleet(view('/listing/abc', { screen: '820x1180' }), 'US', win), false);
   assert.equal(knownFleet(view('/japan/kansai', { language: 'ja' }), 'JP', win), false);
   assert.equal(knownFleet(view('/ja/japan/'), 'VN', win), true);
   assert.equal(knownFleet(view('/japanese-guide'), 'US', win), false);
