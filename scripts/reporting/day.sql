@@ -10,6 +10,7 @@ do $$ begin
   if current_setting('aki.day')::date >= (now() at time zone 'Asia/Tokyo')::date then raise exception 'Day is not complete'; end if;
 end $$;
 create temp table snapshot on commit drop as select e.event_id,e.session_id,e.visit_id,e.created_at,e.event_type,e.event_name,
+  e.url_path,e.referrer_domain,e.utm_source,e.utm_medium,e.utm_campaign,
   substring(e.url_path from '^/(?:ja/)?(?:listing|property|properties)/([a-zA-Z0-9]+)(?:/|$)') as listing_id
 from public.website_event e where e.website_id='2f10d8d3-678c-4708-bc67-b9a951a519cc'
   and e.created_at >= (:'day'::date::timestamp at time zone 'Asia/Tokyo')
@@ -49,6 +50,20 @@ from snapshot s join public.event_data d on d.website_event_id=s.event_id and d.
 where s.event_type=2 and d.string_value is not null and (s.event_name,d.data_key) in (('changed currency','currency'),('changed language','language'),
   ('changed purchase option','option'),('changed theme','to'),('clicked source listing','destination_domain'),('clicked purchase support link','provider_id'))
 group by s.event_name,d.data_key,d.string_value;
+delete from aki_reporting.traffic where day=:'day'::date;
+with v as (select s.*,se.country,se.language,se.device,se.browser,se.os from snapshot s
+  left join public.session se on se.session_id=s.session_id and se.website_id='2f10d8d3-678c-4708-bc67-b9a951a519cc' where s.event_type=1),
+d as (select x.dim,coalesce(nullif(x.val,''),'(none)') val,count(*) views,count(distinct v.visit_id) visits from v
+  cross join lateral (values ('referrer',v.referrer_domain),('utm_source',v.utm_source),('utm_medium',v.utm_medium),('utm_campaign',v.utm_campaign),
+    -- Listing pages are counted per listing above; here they are one page type.
+    ('page',case when v.listing_id is not null then '(listing)' else v.url_path end),
+    ('country',v.country),('language',v.language),('device',v.device),('browser',v.browser),('os',v.os),
+    ('hour',to_char(v.created_at at time zone 'Asia/Tokyo','HH24'))) x(dim,val)
+  group by 1,2),
+r as (select *,row_number() over (partition by dim order by views desc,val) rn from d)
+-- '(other)' visits add up per value, so a visit seen under two rare values counts twice.
+insert into aki_reporting.traffic select :'day'::date,dim,case when rn<=50 then val else '(other)' end,sum(views),sum(visits)
+from r group by dim,case when rn<=50 then val else '(other)' end;
 delete from aki_reporting.listing where day=:'day'::date;
 insert into aki_reporting.listing select :'day'::date,listing_id,count(*),count(distinct visit_id),count(distinct visit_id) filter(where not probable_sweep)
 from snapshot join quality using(session_id) where event_type=1 and listing_id is not null group by listing_id;
@@ -74,5 +89,8 @@ do $$ declare d date:=current_setting('aki.day')::date; begin
   then raise exception 'Listing reconciliation failed'; end if;
   if (select coalesce(sum(pageviews),0) from aki_reporting.population where day=d)<>(select views from aki_reporting.day where day=d)
   then raise exception 'Traffic classification reconciliation failed'; end if;
+  if exists(select from (select dimension,sum(views) v from aki_reporting.traffic where day=d group by 1) t
+            where t.v<>(select views from aki_reporting.day where day=d))
+  then raise exception 'Traffic dimension reconciliation failed'; end if;
 end $$;
 commit;

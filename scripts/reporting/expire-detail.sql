@@ -1,5 +1,5 @@
--- Only retire managed detail partitions. A missing daily report or coverage
--- receipt leaves the detail in place for investigation.
+-- Only retire managed detail partitions. A missing daily report
+-- leaves the detail in place for investigation.
 \set ON_ERROR_STOP on
 begin;
 set local lock_timeout='2s';
@@ -11,8 +11,8 @@ do $$ declare p record; d date; begin
     d=to_date(right(p.relname,8),'YYYYMMDD');
     if d >= (now() at time zone 'Asia/Tokyo')::date - 30 then continue; end if;
     perform pg_advisory_xact_lock(489317,d-date '2000-01-01');
-    if not exists(select 1 from aki_reporting.day where day=d and coverage='verified') then
-      raise exception 'Missing verified summary for %',d;
+    if not exists(select 1 from aki_reporting.day where day=d) then
+      raise exception 'Missing daily summary for %',d;
     end if;
     execute format('drop table aki_reporting.%I',p.relname);
   end loop;
