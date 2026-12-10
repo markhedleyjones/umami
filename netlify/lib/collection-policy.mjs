@@ -9,7 +9,7 @@ export function collectionPolicy(options) {
     async decide(envelope, request, context) {
       const agent = request.headers.get('user-agent') || '';
       const lane = priority(envelope);
-      const kind = knownFleet(envelope, context?.geo?.country?.code)
+      const kind = knownFleet(envelope, context?.geo?.country?.code, agent)
         ? 'known-fleet'
         : classify(envelope, context?.ip ? `${context.ip}\0${agent.slice(0, 256)}` : null, agent);
       // A shared IP can contain real people too. Keep deliberate actions

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createAdmission, createSweepDetector } from '../netlify/lib/admission.mjs';
+import { createAdmission, createSweepDetector, knownFleet } from '../netlify/lib/admission.mjs';
 import { collectionPolicy } from '../netlify/lib/collection-policy.mjs';
 import pause, { collectionGate } from '../netlify/edge-functions/quiet-collection-pause.mjs';
 
@@ -167,4 +167,48 @@ test('forwarded events carry the visitor address and replace a client-supplied o
     assert.equal(r.headers.get('x-aki-client-ip'), '203.0.113.7');
     assert.equal(JSON.parse(await r.text()).payload.url, '/');
   }
+});
+
+test('direct area-page sweeps are screened; navigation, actions and other profiles are not', () => {
+  const win =
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
+  const view = (url, extra = {}) => ({
+    type: 'event',
+    payload: { website: site, url, screen: '1920x1080', language: 'en-US', ...extra },
+  });
+  assert.equal(knownFleet(view('/japan/tohoku/miyagi'), 'US', win), true);
+  assert.equal(
+    knownFleet(view('https://akiyahopper.com/ja/japan/kansai/kyoto/funai'), 'BR', win),
+    true,
+  );
+  assert.equal(
+    knownFleet(view('/japan/tohoku/miyagi', { referrer: '/japan/tohoku' }), 'US', win),
+    false,
+  );
+  assert.equal(
+    knownFleet(view('/japan/tohoku/miyagi', { referrer: 'https://www.google.com/' }), 'US', win),
+    false,
+  );
+  assert.equal(
+    knownFleet(view('/japan/tohoku/miyagi', { name: 'opened gallery' }), 'US', win),
+    false,
+  );
+  assert.equal(knownFleet(view('/listing/abc123'), 'US', win), false);
+  assert.equal(knownFleet(view('/japan/tohoku/miyagi', { screen: '1536x864' }), 'US', win), false);
+  assert.equal(
+    knownFleet(
+      view('/japan/tohoku/miyagi'),
+      'US',
+      win.replace('Safari/537.36', 'Safari/537.36 Edg/140.0'),
+    ),
+    false,
+  );
+  assert.equal(
+    knownFleet(
+      view('/japan/tohoku/miyagi'),
+      'US',
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/140.0',
+    ),
+    false,
+  );
 });

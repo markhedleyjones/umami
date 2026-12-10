@@ -108,11 +108,30 @@ export function priority({ type, payload }) {
 // Chrome with a fixed window size; real visitors with these sizes are rare.
 // The 1600x1600 fleet browses slowly and steadily for days, one page every few
 // minutes, so rate-based detection does not see it.
-export function knownFleet(envelope, country) {
+// Area pages swept by direct, referrer-less single views from a common
+// Windows Chrome desktop profile. Visitors moving between pages always send
+// the previous page as referrer, so only direct landings match.
+function areaSweep(envelope, agent) {
+  const { screen, language, referrer, name, url } = envelope.payload ?? {};
+  if (envelope.type !== 'event' || name || referrer) return false;
+  if (screen !== '1920x1080' || language !== 'en-US') return false;
+  if (!/Windows NT 10\.0/.test(agent) || !/Chrome\//.test(agent) || /Edg\//.test(agent))
+    return false;
+  let path;
+  try {
+    path = new URL(url, 'https://akiyahopper.com').pathname;
+  } catch {
+    return false;
+  }
+  return /^\/(?:ja\/)?japan\//.test(path);
+}
+
+export function knownFleet(envelope, country, agent = '') {
   const { screen, language } = envelope.payload ?? {};
   return (
     (screen === '1600x1600' && language === 'en') ||
-    (screen === '1280x1200' && language === 'en-US' && country === 'CN')
+    (screen === '1280x1200' && language === 'en-US' && country === 'CN') ||
+    areaSweep(envelope, agent)
   );
 }
 
