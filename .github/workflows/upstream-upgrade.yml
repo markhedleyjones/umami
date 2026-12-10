@@ -1,0 +1,160 @@
+# Weekly upgrade to the latest Umami release.
+#
+# Merge the release, build and test it, start it against a fresh database and
+# check it end to end. Only then apply its migrations to production, deploy it
+# through Netlify and check the live site. If the live check fails, the previous
+# deploy is restored and the branch is reset, so production keeps running.
+# Any failure fails this run, which GitHub reports by email.
+#
+# Secrets: PROD_DATABASE_URL (direct connection, used for migrations and to remove
+# the check events), NETLIFY_AUTH_TOKEN, UMAMI_USERNAME, UMAMI_PASSWORD.
+name: Upstream upgrade
+on:
+  schedule:
+    - cron: '0 1 * * 2'  # Tuesday 10:00 JST, clear of the nightly jobs
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Run every check and redeploy even when already on the latest release
+        type: boolean
+        default: false
+concurrency: upstream-upgrade
+permissions:
+  contents: write
+env:
+  NETLIFY_SITE_ID: 4bcd8065-85ec-434e-b2f4-c9007e67e0e6
+  LIVE_URL: https://analytics.akiyahopper.com
+  HISTORY_WEBSITE_ID: 2f10d8d3-678c-4708-bc67-b9a951a519cc
+  # A website that exists only for these checks; its events are removed afterwards.
+  LIVE_CHECK_WEBSITE_ID: 6a0f1b2c-3d4e-4f50-8a61-7b8c9d0e1f23
+jobs:
+  upgrade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: umami
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/umami
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: production
+          fetch-depth: 0
+      - name: Find the latest release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh api repos/umami-software/umami/releases/latest --jq .tag_name)
+          git fetch --no-tags https://github.com/umami-software/umami.git "refs/tags/$tag:refs/tags/$tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "previous=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          if git merge-base --is-ancestor "$tag" HEAD; then
+            echo "Already on $tag"
+            echo "new=false" >> "$GITHUB_OUTPUT"
+            echo "run=${{ inputs.force == true }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "new=true" >> "$GITHUB_OUTPUT"
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Merge the release
+        if: steps.release.outputs.new == 'true'
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git merge --no-ff -m "Upgrade to Umami ${{ steps.release.outputs.tag }}" "${{ steps.release.outputs.tag }}"
+      - uses: actions/setup-node@v4
+        if: steps.release.outputs.run == 'true'
+        with:
+          node-version: 22
+      - name: Build and test
+        if: steps.release.outputs.run == 'true'
+        run: |
+          corepack enable
+          pnpm install --no-frozen-lockfile
+          git checkout -- pnpm-lock.yaml
+          pnpm run build
+          TZ=UTC pnpm test
+          node --test tests/admission.test.mjs
+      - name: Check the built app end to end
+        if: steps.release.outputs.run == 'true'
+        env:
+          APP_SECRET: upgrade-check
+          CLIENT_IP_HEADER: x-aki-client-ip
+          IGNORE_IP: 203.0.113.9
+        run: |
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f scripts/reporting/schema.sql
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          insert into website (website_id, name, domain, user_id)
+          select v.id::uuid, v.name, v.domain, user_id from "user", (values
+            ('2f10d8d3-678c-4708-bc67-b9a951a519cc', 'History', 'history.invalid'),
+            ('c0ffee00-0000-4000-8000-000000000001', 'Check', 'check.invalid')) v(id, name, domain)
+          where username = 'admin';
+          insert into aki_reporting.day (day, received, views, custom_events, browsers_with_view, visits_with_view)
+          values ('2025-01-15', 130, 123, 7, 30, 40);
+          SQL
+          pnpm start > app.log 2>&1 &
+          for i in $(seq 60); do curl -sf localhost:3000/api/heartbeat > /dev/null && break; sleep 2; done
+          UMAMI_USERNAME=admin UMAMI_PASSWORD=umami \
+          CHECK_WEBSITE_ID=c0ffee00-0000-4000-8000-000000000001 CHECK_HOSTNAME=check.invalid \
+          BLOCKED_IP=203.0.113.9 HISTORY_DAY=2025-01-15 HISTORY_VIEWS=123 \
+            node scripts/upgrade/smoke.mjs http://localhost:3000 || { tail -50 app.log; exit 1; }
+      - name: Apply database migrations to production
+        if: steps.release.outputs.run == 'true'
+        env:
+          DATABASE_URL: ${{ secrets.PROD_DATABASE_URL }}
+        run: npx prisma migrate deploy
+      - name: Deploy
+        id: deploy
+        if: steps.release.outputs.run == 'true'
+        env:
+          NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
+        run: |
+          api() { curl -sf -H "Authorization: Bearer $NETLIFY_AUTH_TOKEN" "https://api.netlify.com/api/v1$1"; }
+          echo "published=$(api /sites/$NETLIFY_SITE_ID | jq -r .published_deploy.id)" >> "$GITHUB_OUTPUT"
+          sha=$(git rev-parse HEAD)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          git push origin HEAD:production
+          for i in $(seq 90); do
+            state=$(api "/sites/$NETLIFY_SITE_ID/deploys?per_page=10" | jq -r --arg sha "$sha" '[.[] | select(.commit_ref == $sha)][0].state // "waiting"')
+            echo "deploy: $state"
+            [ "$state" = ready ] && exit 0
+            [ "$state" = error ] && exit 1
+            sleep 20
+          done
+          exit 1
+      - name: Check the live site
+        if: steps.release.outputs.run == 'true'
+        env:
+          UMAMI_USERNAME: ${{ secrets.UMAMI_USERNAME }}
+          UMAMI_PASSWORD: ${{ secrets.UMAMI_PASSWORD }}
+          PROD_DATABASE_URL: ${{ secrets.PROD_DATABASE_URL }}
+        run: |
+          sleep 20
+          CHECK_WEBSITE_ID=$LIVE_CHECK_WEBSITE_ID CHECK_HOSTNAME=upgrade-check.invalid HISTORY_DAY=2025-06-15 \
+            node scripts/upgrade/smoke.mjs "$LIVE_URL"
+      - name: Remove the check events
+        if: always() && steps.deploy.outcome != 'skipped'
+        env:
+          PROD_DATABASE_URL: ${{ secrets.PROD_DATABASE_URL }}
+        run: |
+          psql "$PROD_DATABASE_URL" -v ON_ERROR_STOP=1 -c "
+            delete from website_event where website_id = '$LIVE_CHECK_WEBSITE_ID';
+            delete from session where website_id = '$LIVE_CHECK_WEBSITE_ID';"
+      - name: Restore the previous deploy
+        if: failure() && steps.deploy.outputs.sha != ''
+        env:
+          NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
+        run: |
+          curl -sf -X POST -H "Authorization: Bearer $NETLIFY_AUTH_TOKEN" \
+            "https://api.netlify.com/api/v1/sites/$NETLIFY_SITE_ID/deploys/${{ steps.deploy.outputs.published }}/restore" > /dev/null
+          git push --force-with-lease=production:${{ steps.deploy.outputs.sha }} origin \
+            "${{ steps.release.outputs.previous }}:production"
+          echo "::error::Upgrade to ${{ steps.release.outputs.tag }} failed its live check; the previous version was restored."
