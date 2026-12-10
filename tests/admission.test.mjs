@@ -149,3 +149,22 @@ test('known automated fleets are screened without using admission', async () => 
   assert.equal(await policy.decide(view('1280x1200', 'en-US'), request, jp), true);
   assert.equal(await policy.decide(view('1920x1080', 'en'), request, cn), true);
 });
+
+test('forwarded events carry the visitor address and replace a client-supplied one', async () => {
+  const seen = [];
+  const context = { ip: '203.0.113.7', next: async r => (seen.push(r), new Response('ok')) };
+  const gate = collectionGate(async () => true);
+  const send = website =>
+    new Request('https://analytics.akiyahopper.com/api/send', {
+      method: 'POST',
+      headers: { 'x-aki-client-ip': '198.51.100.1' },
+      body: JSON.stringify({ type: 'event', payload: { website, url: '/' } }),
+    });
+  await gate(send('2f10d8d3-678c-4708-bc67-b9a951a519cc'), context);
+  await gate(send('00000000-0000-4000-8000-000000000001'), context);
+  assert.equal(seen.length, 2);
+  for (const r of seen) {
+    assert.equal(r.headers.get('x-aki-client-ip'), '203.0.113.7');
+    assert.equal(JSON.parse(await r.text()).payload.url, '/');
+  }
+});

@@ -3,6 +3,9 @@ import { runtimeDecision } from '../lib/runtime-policy.mjs';
 const pausedWebsite = '2f10d8d3-678c-4708-bc67-b9a951a519cc';
 const pausedOrigins = new Set(['https://akiyahopper.com', 'https://www.akiyahopper.com']);
 const maxPayloadBytes = 64 * 1024;
+// Behind this edge function the collector cannot see the visitor's address in
+// the usual headers, so pass it on. Umami reads it through CLIENT_IP_HEADER.
+const clientIpHeader = 'x-aki-client-ip';
 
 const headers = {
   'Access-Control-Allow-Origin': '*',
@@ -51,6 +54,14 @@ async function scopedEnvelope(request) {
   }
 }
 
+// Any value a client sent in the header is replaced.
+function forward(request, context) {
+  if (!context?.ip || typeof context.next !== 'function') return;
+  const forwarded = new Headers(request.headers);
+  forwarded.set(clientIpHeader, context.ip);
+  return context.next(new Request(request, { headers: forwarded }));
+}
+
 export function collectionGate(decide) {
   return async function collect(request, context) {
     const { pathname } = new URL(request.url);
@@ -78,9 +89,9 @@ export function collectionGate(decide) {
 
     if (request.method === 'POST') {
       const envelope = await scopedEnvelope(request);
-      if (!envelope) return;
+      if (!envelope) return forward(request, context);
       try {
-        if (decide && (await decide(envelope, request, context))) return;
+        if (decide && (await decide(envelope, request, context))) return forward(request, context);
       } catch {
         /* The scoped collector stays quiet when its admission service is unavailable. */
       }
