@@ -105,14 +105,16 @@ export function priority({ type, payload }) {
 // Behavioural signal, not a human identity. The key is ephemeral, local to
 // this worker and never emitted. A shared network alone is not a sweep.
 // Automated fleets identified in stored traffic (2026-11/12). They run headless
-// Chrome with a fixed window size, the same on every operating system they claim; real visitors with these sizes are rare.
+// Chrome with a fixed window size, the same on every operating system they claim;
+// real visitors with these sizes are rare. 800x600 is the headless default.
 // The 1600x1600 fleet browses slowly and steadily for days, one page every few
 // minutes, so rate-based detection does not see it.
-// The area index and area pages swept by direct, referrer-less single views. Visitors moving between
-// pages always send the previous page as referrer, so only direct landings match.
-// Two desktop Chrome profiles do this: Windows at 1920x1080 with en-US (residential
-// networks in many countries, from 2026-12-01), and zh-CN with a randomised,
-// nearly square screen that no real display has (CN, HK and SG, from 2026-11).
+// The area index and area pages are swept by direct, referrer-less single views.
+// Visitors moving between pages always send the previous page as referrer, so
+// only direct landings match. Three desktop Chrome profiles do this: Windows at
+// 1920x1080 with en-US or zh-CN (residential networks in many countries), 1800x1125
+// with en-US, and zh-CN with a randomised, nearly square screen that no real
+// display has (CN, HK and SG).
 function squarish(screen) {
   const [w, h] = String(screen).split('x').map(Number);
   return w >= 1200 && w <= 1420 && h >= 1050 && h <= 1320;
@@ -123,7 +125,10 @@ function areaSweep(envelope, agent) {
   if (envelope.type !== 'event' || name || referrer) return false;
   if (!/Chrome\//.test(agent) || /Edg\//.test(agent)) return false;
   const profile =
-    (screen === '1920x1080' && language === 'en-US' && /Windows NT 10\.0/.test(agent)) ||
+    (screen === '1920x1080' &&
+      (language === 'en-US' || language === 'zh-CN') &&
+      /Windows NT 10\.0/.test(agent)) ||
+    (screen === '1800x1125' && language === 'en-US') ||
     (language === 'zh-CN' && squarish(screen));
   if (!profile) return false;
   let path;
@@ -141,6 +146,7 @@ export function knownFleet(envelope, country, agent = '') {
     (screen === '1600x1600' && (language === 'en' || language === 'zh-CN')) ||
     (screen === '1280x1200' && language === 'en-US' && country === 'CN') ||
     (screen === '1800x1125' && language === 'en-US' && country === 'CN') ||
+    screen === '800x600' ||
     areaSweep(envelope, agent)
   );
 }
