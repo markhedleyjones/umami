@@ -144,6 +144,7 @@ test('known automated fleets are screened without using admission', async () => 
   const jp = { ip: '5.6.7.8', geo: { country: { code: 'JP' } } };
   assert.equal(await policy.decide(view('1600x1600', 'en'), request, cn), false);
   assert.equal(await policy.decide(view('1600x1600', 'en'), request, jp), false);
+  assert.equal(await policy.decide(view('1600x1600', 'zh-CN'), request, cn), false);
   assert.equal(await policy.decide(view('1280x1200', 'en-US'), request, cn), false);
   assert.equal(reads, 0, 'screened fleets never reach the ledger');
   assert.equal(await policy.decide(view('1280x1200', 'en-US'), request, jp), true);
@@ -211,4 +212,21 @@ test('direct area-page sweeps are screened; navigation, actions and other profil
     ),
     false,
   );
+});
+
+test('zh-CN area-page sweeps with a randomised square screen are screened; real displays are not', () => {
+  const mac =
+    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
+  const view = (url, extra = {}) => ({
+    type: 'event',
+    payload: { website: site, url, screen: '1277x1131', language: 'zh-CN', ...extra },
+  });
+  assert.equal(knownFleet(view('/japan/tohoku'), 'CN', mac), true);
+  assert.equal(knownFleet(view('/ja/japan/near', { screen: '1384x1295' }), 'HK', mac), true);
+  assert.equal(knownFleet(view('/japan/tohoku', { screen: '1920x1080' }), 'CN', mac), false);
+  assert.equal(knownFleet(view('/japan/tohoku', { screen: '1440x900' }), 'CN', mac), false);
+  assert.equal(knownFleet(view('/japan/tohoku', { language: 'en-US' }), 'CN', mac), false);
+  assert.equal(knownFleet(view('/japan/tohoku', { referrer: '/japan' }), 'CN', mac), false);
+  assert.equal(knownFleet(view('/listing/abc123'), 'CN', mac), false);
+  assert.equal(knownFleet(view('/account/login'), 'CN', mac), false);
 });
